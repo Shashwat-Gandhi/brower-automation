@@ -106,6 +106,7 @@ This improves realism and reduces brittle behavior, but it is not a stealth laye
 - `cdp`
   - Attaches to an already-running Chrome started with remote debugging enabled.
   - This is the closest mode to the "using debugger on this tab" behavior.
+  - Atlas can also start a task from one of the tabs already open in that Chrome session.
   - Start Chrome manually with a debugging port, for example:
 
 ```bash
@@ -132,6 +133,8 @@ Open `http://localhost:8080`.
 - `GET /config`
 - `POST /tasks`
   - `{ "goal": "Go to netflix.com and start a movie Interstellar" }`
+  - or `{ "goal": "Apply on the first visible job", "startTabId": "0:3" }` to continue from an existing CDP tab
+- `GET /browser/tabs`
 - `GET /tasks`
 - `GET /tasks/:taskId`
 - `POST /tasks/:taskId/respond`

@@ -33,12 +33,19 @@
 
         <form id="task-form" class="composer">
           <label for="goal">New browser task</label>
-          <textarea id="goal" rows="5" placeholder="Go to netflix.com and start a movie interstellar"></textarea>
+          <textarea id="goal" rows="5" placeholder="Go to netflix.com and start a movie Spaceman"></textarea>
+          <label for="start-tab">Start from an open tab</label>
+          <div class="tab-picker">
+            <select id="start-tab">
+              <option value="">Open a fresh task tab</option>
+            </select>
+            <button id="refresh-tabs" class="ghost compact" type="button">Refresh tabs</button>
+          </div>
           <button type="submit">Launch autonomous run</button>
         </form>
 
         <div class="quick-actions">
-          <button class="ghost" data-goal="Go to netflix.com and start a movie Interstellar">Netflix demo</button>
+          <button class="ghost" data-goal="Go to netflix.com and start a movie Spaceman">Netflix demo</button>
           <button
             class="ghost"
             data-goal="Go to this website: https://hdpc.fa.us2.oraclecloud.com/hcmUI/CandidateExperience/en/sites/LateralHiring/job/166208/apply/email and apply to this job for me"
@@ -87,8 +94,16 @@
           <section class="side-column">
             <div class="panel screenshot-panel">
               <div class="section-head">
-                <h3>Latest screenshot</h3>
+                <h3>Live tab view</h3>
                 <span id="task-title-meta" class="meta-text"></span>
+              </div>
+              <div id="live-status" class="meta-text">Waiting for live stream…</div>
+              <div class="shot-frame live-frame">
+                <img id="live-shot" alt="Live task stream" />
+              </div>
+              <div class="section-head">
+                <h3>Latest screenshot</h3>
+                <span id="task-url" class="meta-text"></span>
               </div>
               <a id="latest-shot-link" href="#" target="_blank" rel="noreferrer" class="shot-frame">
                 <img id="latest-shot" alt="Latest task screenshot" />

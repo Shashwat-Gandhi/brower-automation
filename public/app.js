@@ -1,5 +1,7 @@
 const taskForm = document.getElementById("task-form");
 const goalInput = document.getElementById("goal");
+const startTabSelect = document.getElementById("start-tab");
+const refreshTabsBtn = document.getElementById("refresh-tabs");
 const taskList = document.getElementById("task-list");
 const refreshBtn = document.getElementById("refresh");
 const connectionEl = document.getElementById("connection");
@@ -10,13 +12,15 @@ const emptyState = document.getElementById("empty-state");
 const taskView = document.getElementById("task-view");
 const taskTitle = document.getElementById("task-title");
 const taskStatus = document.getElementById("task-status");
-const taskUrl = document.getElementById("task-url");
 const taskTitleMeta = document.getElementById("task-title-meta");
+const taskUrl = document.getElementById("task-url");
 const taskId = document.getElementById("task-id");
 const pendingBox = document.getElementById("pending-box");
 const messagesEl = document.getElementById("messages");
 const planEl = document.getElementById("plan");
 const logsEl = document.getElementById("logs");
+const liveStatus = document.getElementById("live-status");
+const liveShot = document.getElementById("live-shot");
 const latestShot = document.getElementById("latest-shot");
 const latestShotLink = document.getElementById("latest-shot-link");
 
@@ -27,8 +31,10 @@ const takeoverEnd = document.getElementById("takeover-end");
 const cancelTask = document.getElementById("cancel-task");
 
 let tasks = [];
+let openTabs = [];
 let selectedTaskId = null;
 let pollTimer = null;
+let liveStream = null;
 
 function setConnection(text) {
   connectionEl.textContent = text;
@@ -83,6 +89,17 @@ function renderTaskList() {
       });
       taskList.appendChild(button);
     });
+}
+
+function renderOpenTabs() {
+  startTabSelect.innerHTML = '<option value="">Open a fresh task tab</option>';
+
+  openTabs.forEach((tab) => {
+    const option = document.createElement("option");
+    option.value = tab.id;
+    option.textContent = `${tab.title} — ${tab.url}`;
+    startTabSelect.appendChild(option);
+  });
 }
 
 function renderMessages(task) {
@@ -165,18 +182,43 @@ function renderTask(task) {
   taskTitle.textContent = task.goal;
   taskStatus.textContent = task.status;
   taskId.textContent = task.id;
-  taskUrl.textContent = task.latestUrl || "";
   taskTitleMeta.textContent = task.latestTitle || "";
+  taskUrl.textContent = task.latestUrl || "";
 
   renderPending(task);
   renderMessages(task);
   renderPlan(task);
   renderLogs(task);
   renderScreenshot(task);
+  attachLiveStream(task.id);
 
   takeoverStart.disabled = !["RUNNING", "WAITING_FOR_INPUT", "RESUMING"].includes(task.status);
   takeoverEnd.disabled = task.status !== "TAKEOVER";
   cancelTask.disabled = ["SUCCEEDED", "FAILED", "CANCELLED"].includes(task.status);
+}
+
+function closeLiveStream() {
+  if (liveStream) {
+    liveStream.close();
+    liveStream = null;
+  }
+}
+
+function attachLiveStream(taskIdValue) {
+  closeLiveStream();
+
+  liveStatus.textContent = "Connecting to live stream…";
+  liveShot.removeAttribute("src");
+
+  liveStream = new EventSource(`/tasks/${taskIdValue}/live/stream`);
+  liveStream.addEventListener("frame", (event) => {
+    const payload = JSON.parse(event.data);
+    liveShot.src = `data:${payload.mimeType};base64,${payload.base64}`;
+    liveStatus.textContent = `Live stream · ${new Date(payload.at).toLocaleTimeString()}`;
+  });
+  liveStream.onerror = () => {
+    liveStatus.textContent = "Live stream unavailable. Showing saved screenshots below.";
+  };
 }
 
 async function refreshTasks() {
@@ -204,6 +246,17 @@ async function loadConfig() {
     configModel.textContent = `Model: ${config.model} · Browser: ${config.browserMode}`;
     configKey.textContent = config.hasOpenAIKey ? "API key loaded" : "API key missing";
     configKey.className = `pill ${config.hasOpenAIKey ? "" : "muted"}`;
+    refreshTabsBtn.disabled = config.browserMode !== "cdp";
+    startTabSelect.disabled = config.browserMode !== "cdp";
+  } catch (error) {
+    console.error(error);
+  }
+}
+
+async function refreshOpenTabs() {
+  try {
+    openTabs = await api("/browser/tabs");
+    renderOpenTabs();
   } catch (error) {
     console.error(error);
   }
@@ -218,10 +271,14 @@ taskForm.addEventListener("submit", async (event) => {
 
   await api("/tasks", {
     method: "POST",
-    body: JSON.stringify({ goal }),
+    body: JSON.stringify({
+      goal,
+      startTabId: startTabSelect.value || undefined,
+    }),
   });
 
   goalInput.value = "";
+  startTabSelect.value = "";
   await refreshTasks();
 });
 
@@ -286,22 +343,25 @@ document.querySelectorAll("[data-goal]").forEach((button) => {
     goalInput.value = goal;
     await api("/tasks", {
       method: "POST",
-      body: JSON.stringify({ goal }),
+      body: JSON.stringify({ goal, startTabId: startTabSelect.value || undefined }),
     });
     await refreshTasks();
   });
 });
 
 refreshBtn.addEventListener("click", refreshTasks);
+refreshTabsBtn.addEventListener("click", refreshOpenTabs);
 
 window.addEventListener("beforeunload", () => {
   if (pollTimer) {
     window.clearInterval(pollTimer);
   }
+  closeLiveStream();
 });
 
 async function init() {
   await loadConfig();
+  await refreshOpenTabs();
   await refreshTasks();
   pollTimer = window.setInterval(refreshTasks, 2500);
 }

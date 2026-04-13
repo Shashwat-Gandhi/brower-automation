@@ -6,7 +6,7 @@ import { OpenAIAgentPlanner } from "./llm.js";
 import { observePage, installOverlay, syncOverlay } from "./observer.js";
 import { shouldPauseForConfirmation, validateUrl } from "./policy.js";
 import { TaskStore } from "./store.js";
-import { ActionTrace, AgentAction, PageObservation, TaskRecord } from "./types.js";
+import { ActionTrace, AgentAction, BrowserTabSummary, PageObservation, TaskRecord } from "./types.js";
 
 const MAX_AGENT_STEPS = 80;
 
@@ -19,8 +19,16 @@ interface BrowserSession {
   label: string;
 }
 
+interface LiveFrame {
+  mimeType: string;
+  base64: string;
+  at: string;
+}
+
 export class AgentEngine {
   private readonly planner: OpenAIAgentPlanner;
+  private readonly liveFrames = new Map<string, LiveFrame>();
+  private readonly liveSubscribers = new Map<string, Set<(frame: LiveFrame) => void>>();
 
   constructor(
     private readonly store: TaskStore,
@@ -37,6 +45,63 @@ export class AgentEngine {
     });
   }
 
+  getLiveFrame(taskId: string): LiveFrame | undefined {
+    return this.liveFrames.get(taskId);
+  }
+
+  subscribeToLiveFrames(taskId: string, listener: (frame: LiveFrame) => void): () => void {
+    const listeners = this.liveSubscribers.get(taskId) ?? new Set<(frame: LiveFrame) => void>();
+    listeners.add(listener);
+    this.liveSubscribers.set(taskId, listeners);
+
+    const existing = this.liveFrames.get(taskId);
+    if (existing) {
+      listener(existing);
+    }
+
+    return () => {
+      const active = this.liveSubscribers.get(taskId);
+      if (!active) {
+        return;
+      }
+      active.delete(listener);
+      if (active.size === 0) {
+        this.liveSubscribers.delete(taskId);
+      }
+    };
+  }
+
+  async listOpenTabs(): Promise<BrowserTabSummary[]> {
+    if (this.config.browserMode !== "cdp") {
+      return [];
+    }
+
+    const browser = await chromium.connectOverCDP(this.config.cdpUrl);
+
+    try {
+      const tabs: BrowserTabSummary[] = [];
+
+      for (const [contextIndex, context] of browser.contexts().entries()) {
+        for (const [pageIndex, page] of context.pages().entries()) {
+          const url = page.url();
+          if (!url || url.startsWith("devtools://") || url === "about:blank") {
+            continue;
+          }
+
+          tabs.push({
+            id: `${contextIndex}:${pageIndex}`,
+            title: (await page.title().catch(() => "")) || "Untitled tab",
+            url,
+          });
+        }
+      }
+
+      return tabs;
+    } finally {
+      await browser.close().catch(() => undefined);
+    }
+  }
+
   private async execute(taskId: string): Promise<void> {
     const task = this.store.get(taskId);
     if (!task) {
@@ -49,7 +114,7 @@ export class AgentEngine {
     let session: BrowserSession | undefined;
 
     try {
-      session = await this.openBrowserSession(taskId);
+      session = await this.openBrowserSession(taskId, task.startTabId);
       await this.initializePageTracking(taskId, session);
       this.store.log(taskId, "info", `Attached to ${session.label}.`);
       this.store.setStatus(taskId, "RUNNING");
@@ -114,15 +179,17 @@ export class AgentEngine {
     }
   }
 
-  private async openBrowserSession(taskId: string): Promise<BrowserSession> {
+  private async openBrowserSession(taskId: string, startTabId?: string): Promise<BrowserSession> {
     const commonContextOptions = {
       viewport: { width: 1440, height: 980 },
     } as const;
 
     if (this.config.browserMode === "cdp") {
       const browser = await chromium.connectOverCDP(this.config.cdpUrl);
-      const context = browser.contexts()[0] ?? (await browser.newContext(commonContextOptions));
-      const page = await context.newPage();
+      const defaultContext = browser.contexts()[0] ?? (await browser.newContext(commonContextOptions));
+      const selectedPage = startTabId ? await this.resolveCdpPage(browser, startTabId) : undefined;
+      const page = selectedPage ?? (await defaultContext.newPage());
+      const context = page.context();
       await page.bringToFront().catch(() => undefined);
       return {
         browser,
@@ -130,7 +197,9 @@ export class AgentEngine {
         page,
         currentPage: page,
         taskPages: new Set([page]),
-        label: `Chrome via CDP in a fresh tab (${this.config.cdpUrl})`,
+        label: startTabId
+          ? `Chrome via CDP attached to tab ${startTabId} (${this.config.cdpUrl})`
+          : `Chrome via CDP in a fresh tab (${this.config.cdpUrl})`,
       };
     }
 
@@ -169,10 +238,25 @@ export class AgentEngine {
     };
   }
 
+  private async resolveCdpPage(browser: Browser, tabId: string): Promise<Page | undefined> {
+    const [contextPart, pagePart] = tabId.split(":");
+    const contextIndex = Number(contextPart);
+    const pageIndex = Number(pagePart);
+    const context = browser.contexts()[contextIndex];
+    if (!context) {
+      return undefined;
+    }
+
+    return context.pages()[pageIndex];
+  }
+
   private async closeBrowserSession(taskId: string, session: BrowserSession | undefined): Promise<void> {
     if (!session) {
       return;
     }
+
+    this.liveFrames.delete(taskId);
+    this.liveSubscribers.delete(taskId);
 
     if (this.config.keepOpen && ["chrome", "chromium"].includes(this.config.browserMode)) {
       this.store.log(taskId, "info", "Leaving the browser window open for inspection because keepOpen is enabled.");
@@ -231,6 +315,7 @@ export class AgentEngine {
     };
 
     await installOverlay(page).catch(() => undefined);
+    await this.startLiveView(taskId, session, page).catch(() => undefined);
     await page.bringToFront().catch(() => undefined);
     this.store.log(taskId, "info", `Tracking ${reason}: ${await this.describePage(page)}.`);
   }
@@ -411,6 +496,39 @@ export class AgentEngine {
     return `${title || "Untitled"} (${url || "about:blank"})`;
   }
 
+  private async startLiveView(taskId: string, session: BrowserSession, page: Page): Promise<void> {
+    const screencastState = page as Page & { __atlasScreencastStarted?: boolean };
+    if (screencastState.__atlasScreencastStarted) {
+      return;
+    }
+
+    screencastState.__atlasScreencastStarted = true;
+    await page.screencast.start({
+      size: { width: 1024, height: 640 },
+      quality: 70,
+      onFrame: ({ data }) => {
+        if (session.currentPage !== page) {
+          return;
+        }
+
+        const frame: LiveFrame = {
+          mimeType: "image/jpeg",
+          base64: data.toString("base64"),
+          at: new Date().toISOString(),
+        };
+        this.liveFrames.set(taskId, frame);
+        const listeners = this.liveSubscribers.get(taskId);
+        listeners?.forEach((listener) => listener(frame));
+      },
+    });
+
+    await page.screencast.showActions({
+      duration: 700,
+      position: "top-right",
+      fontSize: 18,
+    }).catch(() => undefined);
+  }
+
   private recordAction(
     taskId: string,
     page: Page,
@@ -500,6 +618,102 @@ export class AgentEngine {
     throw lastError instanceof Error ? lastError : new Error(`Failed to ${label}.`);
   }
 
+  private isPointerBlockedError(error: unknown): boolean {
+    if (!(error instanceof Error)) {
+      return false;
+    }
+
+    const text = error.message.toLowerCase();
+    return text.includes("intercepts pointer events") || text.includes("another element would receive the click");
+  }
+
+  private async withInteractionRecovery(taskId: string, page: Page, label: string, fn: () => Promise<void>): Promise<void> {
+    let lastError: unknown;
+
+    for (let attempt = 0; attempt <= this.config.maxActionRetries; attempt += 1) {
+      try {
+        await fn();
+        return;
+      } catch (error) {
+        lastError = error;
+
+        if (this.isPointerBlockedError(error)) {
+          this.store.log(taskId, "warn", `A page overlay or dialog blocked ${label}. Trying to dismiss it before retrying.`);
+          await this.dismissTransientBlockers(page);
+        }
+
+        if (attempt === this.config.maxActionRetries) {
+          break;
+        }
+
+        const backoff = this.randomBetween(350, 900) * (attempt + 1);
+        this.store.log(taskId, "warn", `Retrying ${label} after a short pause (${attempt + 1}/${this.config.maxActionRetries + 1}).`);
+        await page.waitForTimeout(backoff);
+      }
+    }
+
+    throw lastError instanceof Error ? lastError : new Error(`Failed to ${label}.`);
+  }
+
+  private async dismissTransientBlockers(page: Page): Promise<void> {
+    await page.keyboard.press("Escape").catch(() => undefined);
+    await page.waitForTimeout(this.randomBetween(120, 260));
+
+    const dismissSelectors = [
+      "[aria-label*='close' i]",
+      "[aria-label*='dismiss' i]",
+      "[data-dismiss]",
+      ".modal-backdrop",
+      ".overlay",
+      ".backdrop",
+      "[role='dialog'] [aria-label*='close' i]",
+      "[role='dialog'] button",
+      "[role='dialog'] [role='button']",
+    ];
+
+    for (const selector of dismissSelectors) {
+      const locator = page.locator(selector).filter({ hasNot: page.locator("[data-atlas-ignore='true']") }).first();
+      const count = await locator.count().catch(() => 0);
+      if (!count) {
+        continue;
+      }
+
+      const visible = await locator.isVisible().catch(() => false);
+      if (!visible) {
+        continue;
+      }
+
+      await locator.click({ timeout: 1500 }).catch(() => undefined);
+      await page.waitForTimeout(this.randomBetween(100, 220));
+    }
+
+    await page
+      .evaluate(() => {
+        const candidates = Array.from(
+          document.querySelectorAll<HTMLElement>(
+            "[role='dialog'], .modal, .overlay, .backdrop, [class*='overlay'], [class*='backdrop']",
+          ),
+        );
+
+        for (const element of candidates) {
+          const style = window.getComputedStyle(element);
+          const rect = element.getBoundingClientRect();
+          if (style.display === "none" || style.visibility === "hidden" || rect.width < 20 || rect.height < 20) {
+            continue;
+          }
+
+          if (element.getAttribute("data-atlas-ignore") === "true" || element.closest("[data-atlas-ignore='true']")) {
+            continue;
+          }
+
+          element.click();
+        }
+      })
+      .catch(() => undefined);
+
+    await page.waitForTimeout(this.randomBetween(120, 260));
+  }
+
   private async moveMouseToLocator(page: Page, locator: Locator): Promise<void> {
     const box = await locator.boundingBox();
     if (!box) {
@@ -517,7 +731,7 @@ export class AgentEngine {
   }
 
   private async clickNaturally(taskId: string, page: Page, locator: Locator, targetId: string): Promise<void> {
-    await this.withRetries(taskId, `click ${targetId}`, async () => {
+    await this.withInteractionRecovery(taskId, page, `click ${targetId}`, async () => {
       await locator.scrollIntoViewIfNeeded();
       await this.pauseForAction(page);
       await this.moveMouseToLocator(page, locator);
@@ -530,11 +744,18 @@ export class AgentEngine {
   }
 
   private async typeNaturally(taskId: string, page: Page, locator: Locator, text: string): Promise<void> {
-    await this.withRetries(taskId, "type into input", async () => {
+    await this.withInteractionRecovery(taskId, page, "type into input", async () => {
       await locator.scrollIntoViewIfNeeded();
       await this.pauseForAction(page);
       await this.moveMouseToLocator(page, locator);
-      await locator.click({ timeout: 15000, delay: this.randomBetween(25, 80) });
+      await locator.click({ timeout: 15000, delay: this.randomBetween(25, 80) }).catch(async (error) => {
+        if (this.isPointerBlockedError(error)) {
+          await this.dismissTransientBlockers(page);
+          await locator.focus();
+          return;
+        }
+        throw error;
+      });
 
       const existingValue = await locator.inputValue().catch(() => "");
       if (existingValue) {

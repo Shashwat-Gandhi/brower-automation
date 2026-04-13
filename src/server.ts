@@ -29,6 +29,7 @@ function resolveRootDir(): string {
 
 const createTaskSchema = z.object({
   goal: z.string().min(3),
+  startTabId: z.string().optional(),
 });
 
 const respondSchema = z.object({
@@ -74,13 +75,27 @@ app.get("/config", (_req, res) => {
   });
 });
 
+app.get("/browser/tabs", async (_req, res) => {
+  if (config.browserMode !== "cdp") {
+    return res.json([]);
+  }
+
+  try {
+    const tabs = await engine.listOpenTabs();
+    return res.json(tabs);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "Unable to list browser tabs.";
+    return res.status(500).json({ error: message });
+  }
+});
+
 app.post("/tasks", (req, res) => {
   const parsed = createTaskSchema.safeParse(req.body);
   if (!parsed.success) {
     return res.status(400).json({ error: parsed.error.flatten() });
   }
 
-  const task = store.create(parsed.data.goal, buildSeedPlan(parsed.data.goal));
+  const task = store.create(parsed.data.goal, buildSeedPlan(parsed.data.goal), parsed.data.startTabId);
   engine.run(task.id);
   return res.status(202).json({ taskId: task.id, status: task.status });
 });
@@ -96,6 +111,40 @@ app.get("/tasks/:taskId", (req, res) => {
   }
 
   return res.json(task);
+});
+
+app.get("/tasks/:taskId/live/stream", (req, res) => {
+  const task = store.get(req.params.taskId);
+  if (!task) {
+    return res.status(404).json({ error: "Task not found." });
+  }
+
+  res.writeHead(200, {
+    "Content-Type": "text/event-stream",
+    "Cache-Control": "no-cache, no-transform",
+    Connection: "keep-alive",
+  });
+
+  const sendFrame = (frame: { mimeType: string; base64: string; at: string }) => {
+    res.write(`event: frame\n`);
+    res.write(`data: ${JSON.stringify(frame)}\n\n`);
+  };
+
+  const latest = engine.getLiveFrame(task.id);
+  if (latest) {
+    sendFrame(latest);
+  }
+
+  const unsubscribe = engine.subscribeToLiveFrames(task.id, sendFrame);
+  const heartbeat = setInterval(() => {
+    res.write(`event: ping\ndata: {}\n\n`);
+  }, 15000);
+
+  req.on("close", () => {
+    clearInterval(heartbeat);
+    unsubscribe();
+    res.end();
+  });
 });
 
 app.post("/tasks/:taskId/respond", (req, res) => {

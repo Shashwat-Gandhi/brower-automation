@@ -51,6 +51,12 @@ export interface Checkpoint {
   screenshotPath?: string;
 }
 
+export interface BrowserTabSummary {
+  id: string;
+  title: string;
+  url: string;
+}
+
 export interface AgentMemory {
   currentObjective: string;
   currentPhase: string;
@@ -70,6 +76,7 @@ export interface ActionTrace {
 export interface TaskRecord {
   id: string;
   goal: string;
+  startTabId?: string;
   status: TaskStatus;
   createdAt: string;
   updatedAt: string;

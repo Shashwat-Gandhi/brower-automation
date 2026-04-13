@@ -138,6 +138,7 @@ h3 {
 .composer,
 .reply-form,
 .quick-actions,
+.tab-picker,
 .task-list,
 .plan-list,
 .side-column {
@@ -158,6 +159,16 @@ textarea {
   color: var(--text);
   padding: 14px;
   resize: vertical;
+  font: inherit;
+}
+
+select {
+  width: 100%;
+  border: 1px solid var(--line);
+  border-radius: 18px;
+  background: rgba(13, 14, 18, 0.7);
+  color: var(--text);
+  padding: 14px;
   font: inherit;
 }
 
@@ -221,6 +232,11 @@ button.compact {
 .task-list {
   max-height: calc(100vh - 470px);
   overflow: auto;
+}
+
+.tab-picker {
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
 }
 
 .task-card {
@@ -344,6 +360,10 @@ button.compact {
   border-radius: 18px;
   border: 1px solid var(--line);
   background: rgba(0, 0, 0, 0.24);
+}
+
+.live-frame {
+  margin-bottom: 14px;
 }
 
 .shot-frame img {

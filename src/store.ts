@@ -16,11 +16,12 @@ export class TaskStore {
   private inputResolvers = new Map<string, (response: UserInputResponse) => void>();
   private resumeResolvers = new Map<string, () => void>();
 
-  create(goal: string, initialPlan: string[]): TaskRecord {
+  create(goal: string, initialPlan: string[], startTabId?: string): TaskRecord {
     const now = new Date().toISOString();
     const task: TaskRecord = {
       id: uuid(),
       goal,
+      startTabId,
       status: "CREATED",
       createdAt: now,
       updatedAt: now,

@@ -112,6 +112,10 @@ export async function syncOverlay(page: Page, mode: "active" | "takeover"): Prom
 
 export async function observePage(page: Page): Promise<PageObservation> {
   return page.evaluate(() => {
+    document.querySelectorAll("[data-atlas-target-id]").forEach((element) => {
+      element.removeAttribute("data-atlas-target-id");
+    });
+
     const all = Array.from(document.querySelectorAll<HTMLElement>("a, button, input, textarea, select, [role='button'], [tabindex]"));
     const elements = all
       .filter((element) => {

@@ -377,6 +377,18 @@ export class AgentEngine {
           throw new Error(`The target ${action.targetId} is no longer available.`);
         }
 
+        const locator = this.locatorFor(action.targetId, page);
+        const actionableBeforeConfirmation = await this.isLocatorActionable(locator);
+        if (!actionableBeforeConfirmation) {
+          this.store.log(
+            taskId,
+            "warn",
+            `Target ${action.targetId} is no longer actionable (hidden, detached, or disabled). Refreshing the page map before replanning.`,
+          );
+          await this.captureObservation(taskId, page, "click-target-stale");
+          return "continue";
+        }
+
         const confirmationPrompt = shouldPauseForConfirmation(action, [target.text, target.label].filter(Boolean).join(" "));
         if (confirmationPrompt) {
           const request = this.store.requestInput(taskId, confirmationPrompt, "confirmation");
@@ -391,7 +403,29 @@ export class AgentEngine {
           this.store.log(taskId, "info", `Confirmation received for request ${request.id}.`);
         }
 
-        await this.clickNaturally(taskId, page, this.locatorFor(action.targetId, page), target.id);
+        const actionableAfterConfirmation = await this.isLocatorActionable(locator);
+        if (!actionableAfterConfirmation) {
+          this.store.log(taskId, "warn", `Target ${action.targetId} changed while waiting for confirmation. Replanning from current page.`);
+          await this.captureObservation(taskId, page, "click-target-changed");
+          return "continue";
+        }
+
+        try {
+          await this.clickNaturally(taskId, page, locator, target.id);
+        } catch (error) {
+          if (!this.isStaleTargetError(error)) {
+            throw error;
+          }
+
+          this.store.log(
+            taskId,
+            "warn",
+            `Could not click ${action.targetId} because it became stale or non-visible during interaction. Replanning from updated DOM state.`,
+          );
+          await this.captureObservation(taskId, page, "click-target-replan");
+          return "continue";
+        }
+
         this.recordAction(taskId, page, {
           actionType: action.type,
           urlBefore,
@@ -645,6 +679,36 @@ export class AgentEngine {
     return text.includes("intercepts pointer events") || text.includes("another element would receive the click");
   }
 
+  private isStaleTargetError(error: unknown): boolean {
+    if (!(error instanceof Error)) {
+      return false;
+    }
+
+    const text = error.message.toLowerCase();
+    return (
+      text.includes("element is not visible") ||
+      text.includes("waiting for element to be visible") ||
+      text.includes("not attached to the dom") ||
+      text.includes("strict mode violation") ||
+      text.includes("no node found for selector")
+    );
+  }
+
+  private async isLocatorActionable(locator: Locator): Promise<boolean> {
+    const count = await locator.count().catch(() => 0);
+    if (!count) {
+      return false;
+    }
+
+    const visible = await locator.isVisible().catch(() => false);
+    if (!visible) {
+      return false;
+    }
+
+    const enabled = await locator.isEnabled().catch(() => true);
+    return enabled;
+  }
+
   private async withInteractionRecovery(taskId: string, page: Page, label: string, fn: () => Promise<void>): Promise<void> {
     let lastError: unknown;
 
@@ -654,6 +718,10 @@ export class AgentEngine {
         return;
       } catch (error) {
         lastError = error;
+
+        if (this.isStaleTargetError(error)) {
+          break;
+        }
 
         if (this.isPointerBlockedError(error)) {
           this.store.log(taskId, "warn", `A page overlay or dialog blocked ${label}. Trying to dismiss it before retrying.`);

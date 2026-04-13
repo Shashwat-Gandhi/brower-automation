@@ -496,6 +496,24 @@ export class AgentEngine {
     return `${title || "Untitled"} (${url || "about:blank"})`;
   }
 
+  private isNavigationRaceError(error: unknown): boolean {
+    if (!(error instanceof Error)) {
+      return false;
+    }
+
+    const message = error.message.toLowerCase();
+    return (
+      message.includes("execution context was destroyed") ||
+      message.includes("most likely because of a navigation") ||
+      message.includes("cannot find context with specified id")
+    );
+  }
+
+  private async waitForPageToSettle(page: Page): Promise<void> {
+    await page.waitForLoadState("domcontentloaded", { timeout: 5000 }).catch(() => undefined);
+    await page.waitForTimeout(250);
+  }
+
   private async startLiveView(taskId: string, session: BrowserSession, page: Page): Promise<void> {
     const screencastState = page as Page & { __atlasScreencastStarted?: boolean };
     if (screencastState.__atlasScreencastStarted) {
@@ -790,7 +808,26 @@ export class AgentEngine {
   }
 
   private async captureObservation(taskId: string, page: Page, label: string): Promise<PageObservation> {
-    const observation = await observePage(page);
+    let observation: PageObservation | undefined;
+
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      try {
+        observation = await observePage(page);
+        break;
+      } catch (error) {
+        if (!this.isNavigationRaceError(error) || attempt === 2) {
+          throw error;
+        }
+
+        this.store.log(taskId, "warn", "The page navigated while I was reading it. Waiting for the new page state and retrying.");
+        await this.waitForPageToSettle(page);
+      }
+    }
+
+    if (!observation) {
+      throw new Error("Could not capture the page state after navigation.");
+    }
+
     const folder = path.join(process.cwd(), "artifacts", taskId);
     await mkdir(folder, { recursive: true });
 
@@ -798,7 +835,15 @@ export class AgentEngine {
     const shotNumber = (task?.checkpoints.length ?? 0) + 1;
     const screenshotPath = path.join(folder, `step-${String(shotNumber).padStart(3, "0")}.png`);
 
-    await page.screenshot({ path: screenshotPath, fullPage: true });
+    await this.waitForPageToSettle(page);
+    await page.screenshot({ path: screenshotPath, fullPage: true }).catch(async (error) => {
+      if (!this.isNavigationRaceError(error)) {
+        throw error;
+      }
+      this.store.log(taskId, "warn", "The page navigated while I was taking a screenshot. Retrying once.");
+      await this.waitForPageToSettle(page);
+      await page.screenshot({ path: screenshotPath, fullPage: true });
+    });
     this.store.addCheckpoint(taskId, {
       at: new Date().toISOString(),
       label,

@@ -1,0 +1,24 @@
+{
+  "openai": {
+    "apiKey": "open-ai-key-here",
+    "model": "gpt-4.1-mini",
+    "baseUrl": "https://api.openai.com/v1"
+  },
+  "browser": {
+    "mode": "cdp",
+    "headless": false,
+    "slowMo": 250,
+    "keepOpen": true,
+    "userDataDir": ".chrome-agent-profile",
+    "cdpUrl": "http://127.0.0.1:9222",
+    "typingDelayMinMs": 45,
+    "typingDelayMaxMs": 140,
+    "actionDelayMinMs": 180,
+    "actionDelayMaxMs": 700,
+    "thinkDelayMinMs": 500,
+    "thinkDelayMaxMs": 1600,
+    "scrollStepMinPx": 280,
+    "scrollStepMaxPx": 760,
+    "maxActionRetries": 2
+  }
+}
